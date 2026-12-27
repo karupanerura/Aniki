@@ -54,10 +54,12 @@ sub execute {
             return;
         }
 
-        my @related_rows = $handler->select($table_name => {
+        # The caller's suppress_result_objects is still in effect here,
+        # so select may return an ARRAY ref instead of a collection.
+        my @related_rows = @{ $handler->select($table_name => {
             %where,
             $dest_column => sql_in(\@src_values),
-        }, { prefetch => $prefetch })->all;
+        }, { prefetch => $prefetch }) };
 
         my %related_rows_map = partition_by { $_->get_column($dest_column) } @related_rows;
         for my $row (@$rows) {
@@ -78,10 +80,10 @@ sub execute {
         # follow slow case...
         for my $row (@$rows) {
             next if notall { defined $row->get_column($_) } @src_columns;
-            my @related_rows = $handler->select($table_name => {
+            my @related_rows = @{ $handler->select($table_name => {
                 %where,
                 pairwise { $a => $row->get_column($b) } @dest_columns, @src_columns
-            }, { prefetch => $prefetch })->all;
+            }, { prefetch => $prefetch }) };
             $row->relay_data->{$name} = $has_many ? \@related_rows : $related_rows[0];
         }
     }

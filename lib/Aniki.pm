@@ -535,7 +535,7 @@ sub select_by_sql {
 
         my $sth = $self->execute($sql, @$bind);
         my $result = $self->_fetch_by_sth($sth, $table_name, $columns);
-        $self->fetch_and_attach_relay_data($table_name, $prefetch, $result->rows);
+        $self->fetch_and_attach_relay_data($table_name, $prefetch, $self->suppress_result_objects ? $result : $result->rows);
 
         $txn->rollback if defined $txn; ## for read only
         return $result;
