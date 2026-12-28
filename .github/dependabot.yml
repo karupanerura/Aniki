@@ -1,0 +1,24 @@
+# Dependabot keeps the GitHub Actions used by the workflows up to date.
+#
+# - It updates .github/workflows/actions.lock (gh-actions-lock) in the same
+#   pull request, and gh-actions-lock reads the cooldown below as its own
+#   fresh-release policy (it honors only default-days).
+# - Releases younger than 7 days are skipped, so a hijacked release is
+#   usually pulled before it reaches this repository.
+# - CPAN dependencies are not covered: Dependabot has no Perl ecosystem.
+#   They are lower bounds in cpanfile, and the monthly scheduled run of
+#   test.yml checks the module against the latest CPAN releases instead.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+      timezone: "Asia/Tokyo"
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions-minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"

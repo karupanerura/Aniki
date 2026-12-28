@@ -7,6 +7,22 @@ use Test::Builder;
 use t::DB::Exception;
 use List::Util qw/shuffle/;
 
+# Test::mysqld and Test::PostgreSQL keep their data in a File::Temp
+# directory, which File::Temp removes in its END block. The servers below
+# live until global destruction, which comes after that, so mysqld could
+# be stopped after its data directory was gone, and then never finish
+# shutting down. Stop the servers in our own END block instead. Loading
+# File::Temp first makes its END block run after ours.
+use File::Temp ();
+my @servers;
+END {
+    local $?;
+    for my $server (@servers) {
+        my ($owner_pid, $instance) = @$server;
+        $instance->stop if $$ == $owner_pid;
+    }
+}
+
 my %CONFIG = (
     schema   => 't::DB::Schema::%s',
     filter   => 't::DB::Filter',
@@ -77,6 +93,7 @@ sub prepare_testing {
             }
         );
         t::DB::Exception->throw(message => $Test::mysqld::errstr) unless $mysqld;
+        push @servers => [$$, $mysqld];
 
         my $dbh = DBI->connect($mysqld->dsn(dbname => 'test'), 'root', '', {
             AutoCommit => 1,
@@ -103,6 +120,7 @@ sub prepare_testing {
         Test::Builder->new->note('launch postgresql ...');
         my $pgsql = Test::PostgreSQL->new();
         t::DB::Exception->throw(message => $Test::PostgreSQL::errstr) unless $pgsql;
+        push @servers => [$$, $pgsql];
 
         my $dbh = DBI->connect($pgsql->dsn, '', '', {
             AutoCommit => 1,
