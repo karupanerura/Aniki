@@ -531,13 +531,18 @@ sub select_by_sql {
 
     my $prefetch_enabled_fg = @$prefetch && !$self->suppress_row_objects && defined wantarray;
     if ($prefetch_enabled_fg) {
+        # Fetch the rows and their related rows in one transaction, so that all
+        # the queries read the same snapshot where the isolation level gives one.
+        # Open it only when the caller has none; then nothing is written in it.
         my $txn; $txn = $self->txn_scope(caller => [caller]) unless $self->in_txn;
 
         my $sth = $self->execute($sql, @$bind);
         my $result = $self->_fetch_by_sth($sth, $table_name, $columns);
         $self->fetch_and_attach_relay_data($table_name, $prefetch, $result->rows);
 
-        $txn->rollback if defined $txn; ## for read only
+        # The transaction only read, so end it with a rollback. Leaving the scope
+        # guard without commit or rollback would roll back with a warning.
+        $txn->rollback if defined $txn;
         return $result;
     }
 
@@ -945,6 +950,24 @@ NOTE: If you use `prefetch` with `for_update`, related rows ARE NOT locked.
     my $module = $db->select(module => { name => 'Aniki' }, { for_update => 1, prefetch => [qw/author/] })->first;
     # $module will be locked with "FOR UPDATE" statement
     # $module->author will NOT be locked
+
+=head3 How prefetch works
+
+With C<prefetch>, Aniki first runs the query for the rows themselves.
+Then, for each relationship in C<prefetch>, it runs one query that fetches the related rows of all these rows at once
+(for the example above, C<SELECT ... FROM author WHERE id IN (...)>), and attaches them to the row objects.
+A nested prefetch such as C<< { prefetch => [{ author => [qw/modules/] }] } >> does the same for each level.
+So the number of queries follows the number of relationships, not the number of rows.
+The exception is a relationship whose key has more than one column: its related rows are fetched with one query per row.
+
+These queries run in one transaction, so that they all read the same snapshot of the database
+when its isolation level gives one (for example C<REPEATABLE READ>, the default of InnoDB in MySQL).
+If no transaction is open, Aniki opens one for them and ends it with a rollback, because the queries only read.
+If a transaction is already open, the queries run in it and Aniki leaves it as it is.
+
+Aniki does not prefetch when C<suppress_row_objects> is set,
+or when C<select> is called in void context, where it builds no objects at all
+(useful for a query such as C<SELECT ... FOR UPDATE> that only takes a lock).
 
 =head1 SETUP
 
