@@ -538,7 +538,7 @@ sub select_by_sql {
 
         my $sth = $self->execute($sql, @$bind);
         my $result = $self->_fetch_by_sth($sth, $table_name, $columns);
-        $self->fetch_and_attach_relay_data($table_name, $prefetch, $result->rows);
+        $self->fetch_and_attach_relay_data($table_name, $prefetch, $self->suppress_result_objects ? $result : $result->rows);
 
         # The transaction only read, so end it with a rollback. Leaving the scope
         # guard without commit or rollback would roll back with a warning.

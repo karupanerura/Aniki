@@ -65,6 +65,27 @@ run_on_database {
         };
     };
 
+    subtest 'prefetch with suppress_result_objects' => sub {
+        my $queries = query_count {
+            my $rows = db->select(author => {}, { prefetch => { modules => [qw/versions/] }, suppress_result_objects => 1 });
+            isa_ok $rows, 'ARRAY';
+            is @$rows, 3;
+            for my $row (@$rows) {
+                isa_ok $row, 'Aniki::Row';
+                ok $row->is_prefetched('modules');
+                ok $_->is_prefetched('versions') for $row->modules;
+            }
+
+            my %modules = map { $_->name => [sort map { $_->name } $_->modules] } @$rows;
+            is_deeply \%modules, {
+                MOZNION => [qw/Perl::Lint Regexp::Lexer Test::JsonAPI::Autodoc/],
+                KARUPA  => [qw/Plack::App::Vhost TOML::Parser Test::SharedObject/],
+                MAMIMU  => [],
+            };
+        };
+        is $queries, 3;
+    };
+
     subtest 'deep' => sub {
         subtest 'prefetch' => sub {
             my $queries = query_count {
