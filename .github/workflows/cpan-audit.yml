@@ -1,0 +1,145 @@
+name: cpan-audit
+
+# Checks the CPAN dependencies for known vulnerabilities with CPAN::Audit
+# (CPAN Security Advisory DB) every day and keeps the result in one issue.
+# Dependabot alerts do not cover CPAN, so this fills that gap.
+#
+# - "installed" audits what a fresh install gets today: the dependencies are
+#   installed from the latest CPAN releases, the same way the test workflow
+#   does. A finding there opens or updates the issue.
+# - "lower bounds" audits the version ranges that cpanfile allows. They are
+#   lower bounds, so old vulnerable releases usually match; they are shown in
+#   the run summary only, as candidates for raising a minimum version.
+#
+# Advisories to ignore go in .cpan-audit-exclude, one advisory or CVE id per
+# line (# starts a comment).
+#
+# 21:30 UTC = 06:30 JST.
+on:
+  schedule:
+    - cron: "30 21 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - cpanfile
+      - .cpan-audit-exclude
+      - .github/workflows/cpan-audit.yml
+
+concurrency:
+  group: cpan-audit-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  # Installs CPAN distributions and runs their code, so this job gets no
+  # write permission. It only hands a small JSON summary to the next job.
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      installed: ${{ steps.audit.outputs.installed }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup perl
+        uses: shogo82148/actions-setup-perl@v1.44.6
+        with:
+          perl-version: "5.44"
+      - name: Install dependencies
+        run: cpanm -L local --installdeps --with-configure --notest --quiet .
+      # The advisory DB (CPANSA::DB) is updated often, so the latest one is
+      # installed on every run, apart from the dependencies being audited.
+      - name: Install CPAN::Audit
+        run: cpanm -L "$RUNNER_TEMP/audit-tools" --notest --quiet CPAN::Audit CPANSA::DB
+      - name: Run cpan-audit
+        id: audit
+        env:
+          AUDIT_TOOLS: ${{ runner.temp }}/audit-tools
+        run: |
+          export PERL5LIB="$AUDIT_TOOLS/lib/perl5"
+          args=(--json --exit-zero --no-color --no-corelist)
+          if [ -f .cpan-audit-exclude ]; then
+            args+=(--exclude-file .cpan-audit-exclude)
+          fi
+          "$AUDIT_TOOLS/bin/cpan-audit" installed local/ "${args[@]}" > "$RUNNER_TEMP/installed.json"
+          "$AUDIT_TOOLS/bin/cpan-audit" deps . "${args[@]}" > "$RUNNER_TEMP/deps.json"
+
+          summarize='[.dists | to_entries[] | .key as $d | .value.version as $v
+            | .value.advisories[]
+            | {dist: $d, version: ($v // ""), id: .id,
+               fixed: ((.fixed_versions // []) | join(", "))}]'
+          installed=$(jq -c "$summarize" "$RUNNER_TEMP/installed.json")
+          # perl itself is listed as well; that is the user's perl, not a dependency
+          lower=$(jq -c "$summarize | map(select(.dist != \"perl\"))" "$RUNNER_TEMP/deps.json")
+          echo "installed=$installed" >> "$GITHUB_OUTPUT"
+
+          {
+            echo '## Installed from the latest CPAN releases'
+            echo
+            jq -r 'if length == 0 then "No known vulnerabilities." else
+              (["| Distribution | Version | Advisory | Fixed in |", "|---|---|---|---|"]
+               + map("| \(.dist) | \(.version) | \(.id) | \(if .fixed == "" then "none" else .fixed end) |"))
+              | join("\n") end' <<< "$installed"
+            echo
+            echo '## Allowed by the lower bounds in cpanfile'
+            echo
+            jq -r 'if length == 0 then "No known vulnerabilities." else
+              (["| Distribution | Required | Advisory | Fixed in |", "|---|---|---|---|"]
+               + map("| \(.dist) | \(.version) | \(.id) | \(if .fixed == "" then "none" else .fixed end) |"))
+              | join("\n") end' <<< "$lower"
+          } | head -c 65536 >> "$GITHUB_STEP_SUMMARY"
+
+  # Only reflects the result in the issue. It reads the audit result as data
+  # and runs nothing from CPAN. On pull requests it only prints what it would
+  # do.
+  report:
+    needs: audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      INSTALLED: ${{ needs.audit.outputs.installed }}
+      TITLE: Known vulnerabilities in CPAN dependencies (cpan-audit)
+      DRY_RUN: ${{ github.event_name == 'pull_request' }}
+    steps:
+      - name: Update issue
+        run: |
+          jq -e 'type == "array"' <<< "$INSTALLED" > /dev/null
+          count=$(jq length <<< "$INSTALLED")
+          issue=$(gh api "repos/$GH_REPO/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" \
+            --jq "map(select(.title == env.TITLE and (.pull_request | not))) | .[0].number // empty")
+
+          if [ "$count" = 0 ]; then
+            echo "No known vulnerabilities in the installed dependencies."
+            if [ -n "$issue" ] && [ "$DRY_RUN" != true ]; then
+              gh api -X POST "repos/$GH_REPO/issues/$issue/comments" -f body='No known vulnerabilities remain.' > /dev/null
+              gh api -X PATCH "repos/$GH_REPO/issues/$issue" -f state=closed -f state_reason=completed > /dev/null
+            fi
+            exit 0
+          fi
+
+          {
+            echo 'Known vulnerabilities in the CPAN distributions that a fresh install of this module gets today, from the CPAN Security Advisory DB. cpan-audit.yml updates this issue every day and closes it when none remain.'
+            echo
+            echo '| Distribution | Version | Advisory | Fixed in |'
+            echo '|---|---|---|---|'
+            jq -r '.[] | "| \(.dist) | \(.version) | \(.id) | \(if .fixed == "" then "none" else "`\(.fixed)`" end) |"' <<< "$INSTALLED"
+            echo
+            echo 'If a fixed release exists, consider raising the minimum version in cpanfile. To ignore an advisory, add its id to .cpan-audit-exclude.'
+          } > "$RUNNER_TEMP/body.md"
+          cat "$RUNNER_TEMP/body.md"
+
+          if [ "$DRY_RUN" = true ]; then
+            exit 0
+          elif [ -n "$issue" ]; then
+            gh api -X PATCH "repos/$GH_REPO/issues/$issue" -F "body=@$RUNNER_TEMP/body.md" > /dev/null
+          else
+            gh api -X POST "repos/$GH_REPO/issues" -f "title=$TITLE" -F "body=@$RUNNER_TEMP/body.md" > /dev/null
+          fi

@@ -1,0 +1,94 @@
+name: test
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+  # Run monthly against the latest CPAN releases of the dependencies.
+  # cpanfile only has lower bounds, so this catches a breaking upstream
+  # release before users hit it. 21:00 UTC on the 1st = 06:00 JST on the 2nd.
+  schedule:
+    - cron: "0 21 1 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        perl:
+          - "5.44"
+          - "5.42"
+          - "5.40"
+          - "5.38"
+          - "5.36"
+          - "5.32"
+          - "5.28"
+          - "5.24"
+    name: Perl ${{ matrix.perl }} (SQLite)
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup perl
+        uses: shogo82148/actions-setup-perl@v1.44.6
+        with:
+          perl-version: ${{ matrix.perl }}
+      - run: perl -V
+      - name: Install dependencies
+        run: cpanm --installdeps --with-configure --notest --quiet .
+      # The recommended modules enable the plugin and handler tests.
+      - name: Install recommended modules
+        run: cpanm --notest --quiet SQL::Maker::Plugin::JoinSelect Data::WeightedRoundRobin
+      - name: Run tests
+        run: prove -lr t
+
+  # With AUTHOR_TESTING, t/lib/t/Util.pm runs the tests on SQLite, MySQL and
+  # PostgreSQL. Test::mysqld and Test::PostgreSQL start their own servers
+  # from the binaries installed on the runner.
+  rdbms:
+    runs-on: ubuntu-latest
+    name: Perl 5.44 (SQLite, MySQL, PostgreSQL)
+    # A normal run takes about 3 minutes.
+    timeout-minutes: 20
+    env:
+      AUTHOR_TESTING: 1
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install MySQL and PostgreSQL
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q mysql-server libmysqlclient-dev postgresql libpq-dev
+          # The runner's AppArmor profile keeps mysqld to its default data
+          # directory, but Test::mysqld uses a temporary one.
+          if [ -f /etc/apparmor.d/usr.sbin.mysqld ]; then
+            sudo ln -sf /etc/apparmor.d/usr.sbin.mysqld /etc/apparmor.d/disable/
+            sudo apparmor_parser -R /etc/apparmor.d/usr.sbin.mysqld || true
+          fi
+          echo "$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -n 1)" >> "$GITHUB_PATH"
+      - name: Setup perl
+        uses: shogo82148/actions-setup-perl@v1.44.6
+        with:
+          perl-version: "5.44"
+      - run: perl -V
+      - name: Install dependencies
+        run: cpanm --installdeps --with-configure --notest --quiet .
+      - name: Install recommended modules and database drivers
+        run: cpanm --notest --quiet SQL::Maker::Plugin::JoinSelect Data::WeightedRoundRobin DBD::mysql Test::mysqld DBD::Pg Test::PostgreSQL
+      # A database that cannot start is skipped with "Cannot use ...", so the
+      # job also fails when that happens.
+      - name: Run tests
+        run: |
+          set -o pipefail
+          prove -lrv t 2>&1 | tee "$RUNNER_TEMP/prove.log"
+          if grep -n 'Cannot use' "$RUNNER_TEMP/prove.log"; then
+            echo "::error::A database was skipped"
+            exit 1
+          fi
