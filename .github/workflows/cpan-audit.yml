@@ -49,6 +49,10 @@ jobs:
         uses: shogo82148/actions-setup-perl@v1.44.6
         with:
           perl-version: "5.44"
+          # The module cache would restore local/ from an earlier run, and
+          # cpanm would then keep those old releases. Turn it off so that
+          # every run audits a fresh install.
+          enable-modules-cache: false
       - name: Install dependencies
         run: cpanm -L local --installdeps --with-configure --notest --quiet .
       # The advisory DB (CPANSA::DB) is updated often, so the latest one is
