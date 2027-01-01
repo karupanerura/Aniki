@@ -1,5 +1,5 @@
 name = "Aniki"
-badges = ["circleci", "codecov", "metacpan"]
+badges = ["github-actions/test.yml", "metacpan"]
 authority="cpan:KARUPA"
 module_maker="ModuleBuildTiny"
 markdown_maker = "Pod::Markdown::Github"
